@@ -156,7 +156,7 @@ jobs:
     runs-on: ubuntu-24.04
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.deploy.outputs.page_url || steps.deploy-retry.outputs.page_url }}
     permissions:
       contents: write   # the release
       pages: write
@@ -177,8 +177,17 @@ jobs:
       - name: Verify
         run: scripts/verify-kernel-debs.sh "$RUNNER_TEMP/new" --branch "$BRANCH" --version "$REVISION"
 
+      # Idempotent, so that "Re-run failed jobs" works after a failure further
+      # down: the re-run gets the same REVISION from the build job, and the
+      # release from the first attempt is already there. --clobber completes
+      # one whose asset upload was cut short.
       - name: Create the release
         run: |
+          if gh release view "kernel-${REVISION}" > /dev/null 2>&1; then
+            echo "Release kernel-${REVISION} exists, re-uploading its packages"
+            gh release upload "kernel-${REVISION}" "$RUNNER_TEMP"/new/*.deb --clobber
+            exit 0
+          fi
           gh release create "kernel-${REVISION}" "$RUNNER_TEMP"/new/*.deb \
             --target "$GITHUB_SHA" \
             --title "Kernel ${{ needs.build.outputs.kernel_version }} (${REVISION})" \
@@ -221,5 +230,17 @@ jobs:
         with:
           path: ${{ runner.temp }}/site
 
+      # deploy-pages has failed twice (2026-12-01, 2026-12-08) with "No
+      # artifacts named github-pages were found", 0.4 s after the upload
+      # finished and with the artifact present in the run afterwards: the
+      # artifact is not visible to the API straight away. One delayed retry.
       - id: deploy
+        continue-on-error: true
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+      - if: steps.deploy.outcome == 'failure'
+        run: sleep 60
+
+      - id: deploy-retry
+        if: steps.deploy.outcome == 'failure'
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
